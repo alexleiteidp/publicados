@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Acesso reservado</title>
+<style>
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { display: grid; place-items: center; padding: 24px; background: #243b53; color: #0d1512; font-family: "Segoe UI", system-ui, sans-serif; }
+main { width: 100%; max-width: 440px; background: #fff; border-radius: 14px; padding: 36px 34px 30px; box-shadow: 0 24px 60px rgba(0,0,0,.25); }
+small { color: #243b53; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; font-size: 12px; }
+h1 { font-family: Georgia, serif; font-weight: 500; font-size: 28px; line-height: 1.2; margin: 10px 0 8px; }
+p { margin: 0 0 22px; color: #46514c; line-height: 1.5; }
+label { display: block; font-size: 14px; font-weight: 600; margin-bottom: 6px; }
+input { width: 100%; font: inherit; font-size: 18px; padding: 12px 14px; border: 1px solid #9fad9f; border-radius: 10px; color: inherit; }
+button { width: 100%; margin-top: 14px; font: inherit; font-size: 17px; font-weight: 600; padding: 13px; border: 0; border-radius: 10px; background: #243b53; color: #fff; cursor: pointer; }
+button:disabled { opacity: .6; cursor: wait; }
+input:focus-visible, button:focus-visible { outline: 3px solid #9fad9f; outline-offset: 2px; }
+#msg { min-height: 1.5em; margin: 14px 0 0; font-size: 15px; color: #b3261e; }
+footer { margin-top: 10px; font-size: 13px; color: #66716c; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Acesso reservado</h1>
+  <p>Digite o código recebido para abrir.</p>
+  <form id="f">
+    <label for="s">Código de acesso</label>
+    <input id="s" type="password" autocomplete="current-password" required autofocus>
+    <button id="b">Entrar</button>
+    <p id="msg" role="alert"></p>
+  </form>
+</main>
+<script>
+// Abre o site reservado sem service worker, para funcionar também em navegadores embutidos (WhatsApp, e-mail).
+// O endereço guarda o código e a página: #k=<código>&p=<página>. Essa parte não é enviada ao servidor.
+(function () {
+  "use strict";
+  const SAL = "TIOW7SWLmNmzhsDqkkNk4A==", ITER = 600000, GUARDA = "reservado-tkpng64k6uwf6py3";
+  const $ = (id) => document.getElementById(id), msg = (t) => { $("msg").textContent = t; };
+  const ler = () => new URLSearchParams(location.hash.slice(1));
+  const b64 = (b) => btoa(String.fromCharCode(...new Uint8Array(b))), de64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+  let chave, mapa;
+  async function abrirArquivo(n) {
+    const r = await fetch("d/" + n + ".bin");
+    if (!r.ok) throw new Error("arquivo " + r.status);
+    const b = new Uint8Array(await r.arrayBuffer());
+    return crypto.subtle.decrypt({ name: "AES-GCM", iv: b.slice(0, 12) }, chave, b.slice(12));
+  }
+  async function liberar(codigo) {
+    let bruta = null;
+    try { const g = JSON.parse(sessionStorage.getItem(GUARDA)); if (g && g.codigo === codigo) bruta = de64(g.chave); } catch (e) { /* sem armazenamento */ }
+    if (!bruta) {
+      const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(codigo.normalize("NFC")), "PBKDF2", false, ["deriveBits"]);
+      bruta = new Uint8Array(await crypto.subtle.deriveBits({ name: "PBKDF2", salt: de64(SAL), iterations: ITER, hash: "SHA-256" }, base, 256));
+    }
+    chave = await crypto.subtle.importKey("raw", bruta, "AES-GCM", false, ["decrypt"]);
+    const r = await fetch("d/mapa.bin"), b = new Uint8Array(await r.arrayBuffer());
+    if (!r.ok) throw new Error("mapa " + r.status);
+    try { mapa = JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: b.slice(0, 12) }, chave, b.slice(12)))); }
+    catch (e) { return false; }
+    try { sessionStorage.setItem(GUARDA, JSON.stringify({ codigo, chave: b64(bruta) })); } catch (e) { /* idem */ }
+    return true;
+  }
+  const local = (ref, de) => { // caminho dentro do site, ou null se for endereço externo
+    if (!ref || /^([a-z][a-z0-9+.-]*:|\/\/|#)/i.test(ref.trim())) return null;
+    return decodeURIComponent(new URL(ref, "https://x/" + de).pathname.slice(1)) || "index.html";
+  };
+  const prontos = {};
+  function endereco(nome) {
+    return (prontos[nome] = prontos[nome] || (async () => {
+      const a = mapa[nome];
+      if (!a) return null;
+      let dados = await abrirArquivo(a.n);
+      if (a.tipo.startsWith("text/css")) dados = await estilo(new TextDecoder().decode(dados), nome);
+      return URL.createObjectURL(new Blob([dados], { type: a.tipo }));
+    })());
+  }
+  async function estilo(css, de) {
+    for (const ref of new Set([...css.matchAll(/url\(\s*["']?([^"')]+)["']?\s*\)/g)].map((m) => m[1]))) {
+      const n = local(ref, de), u = n && await endereco(n);
+      if (u) css = css.split(ref).join(u);
+    }
+    return css;
+  }
+  async function mostrar(codigo, pagina) {
+    const a = mapa[pagina];
+    if (!a || !a.tipo.startsWith("text/html")) throw new Error("página não encontrada");
+    const doc = new DOMParser().parseFromString(new TextDecoder().decode(await abrirArquivo(a.n)), "text/html");
+    for (const el of doc.querySelectorAll("link[href],[src],video[poster],image[href]")) {
+      for (const at of ["href", "src", "poster"]) {
+        const n = el.hasAttribute(at) && local(el.getAttribute(at), pagina), u = n && await endereco(n);
+        if (u) el.setAttribute(at, u);
+      }
+    }
+    for (const s of doc.querySelectorAll("style")) s.textContent = await estilo(s.textContent, pagina);
+    for (const l of doc.querySelectorAll("a[href]")) {
+      const ref = l.getAttribute("href"), n = local(ref, pagina);
+      if (!n || !mapa[n]) continue;
+      if (mapa[n].tipo.startsWith("text/html")) {
+        const anc = ref.split("#")[1];
+        l.setAttribute("href", "#" + new URLSearchParams(anc ? { k: codigo, p: n, a: anc } : { k: codigo, p: n }));
+        l.setAttribute("data-pagina", "");
+      } else l.setAttribute("href", await endereco(n));
+    }
+    const ancora = ler().get("a");
+    document.open(); document.write("<!doctype html>" + doc.documentElement.outerHTML); document.close();
+    window.addEventListener("hashchange", () => location.reload());
+    document.addEventListener("click", (e) => { // âncoras da própria página, sem perder o código do endereço
+      const l = e.target.closest && e.target.closest('a[href^="#"]:not([data-pagina])');
+      if (!l) return;
+      e.preventDefault();
+      const alvo = document.getElementById(decodeURIComponent(l.getAttribute("href").slice(1)));
+      if (alvo) alvo.scrollIntoView({ behavior: "smooth" }); else window.scrollTo({ top: 0 });
+    });
+    if (ancora) { const alvo = document.getElementById(ancora); if (alvo) alvo.scrollIntoView(); }
+  }
+  async function entrar(codigo) {
+    $("b").disabled = true; msg("Abrindo…");
+    try {
+      if (!await liberar(codigo)) { msg("Código incorreto."); $("b").disabled = false; $("s").select(); return; }
+      const pagina = ler().get("p") || "index.html";
+      if (ler().get("k") !== codigo) history.replaceState(null, "", "#" + new URLSearchParams({ k: codigo, p: pagina }));
+      await mostrar(codigo, pagina);
+    } catch (e) { msg("Não foi possível abrir. Verifique a conexão e tente de novo."); $("b").disabled = false; }
+  }
+  if (!window.crypto || !crypto.subtle) { $("b").disabled = true; msg("Este navegador é antigo demais para abrir o documento."); return; }
+  $("f").addEventListener("submit", (e) => { e.preventDefault(); entrar($("s").value.trim()); });
+  const k = ler().get("k");
+  if (k) { $("s").value = k; entrar(k); }
+})();
+</script>
+</body>
+</html>
